@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>wisprM Electron</title>
+  <link rel="icon" type="image/png" href="assets/AppIcon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="renderer.js"></script>
+</head>
+<body>
+  <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="icon-wave" viewBox="0 0 24 24"><path d="M3 10v4m3-7v10m4-15v20m4-17v14m4-12v10m3-7v4"/></symbol>
+    <symbol id="icon-stack" viewBox="0 0 24 24"><path d="m3 7 9-5 9 5-9 5-9-5Zm0 5 9 5 9-5M3 17l9 5 9-5"/></symbol>
+    <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6H8"/></symbol>
+    <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M3 6h11m4 0h3M3 12h4m4 0h10M3 18h12m4 0h2"/><circle cx="16" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
+    <symbol id="icon-leaf" viewBox="0 0 24 24"><path d="M4 4c5 4 11 0 15 6 3 5-1 10-7 8C7 17 5 13 4 4Zm3 5c4 5 9 2 14 11"/></symbol>
+    <symbol id="icon-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1"/><path d="M10 10h4v4h-4zM8 3v3m4-3v3m4-3v3M8 18v3m4-3v3m4-3v3M3 8h3m-3 4h3m-3 4h3m12-8h3m-3 4h3m-3 4h3"/></symbol>
+    <symbol id="icon-sparkle" viewBox="0 0 24 24"><path d="M13 4c0 5 2 7 7 7-5 0-7 2-7 7 0-5-2-7-7-7 5 0 7-2 7-7ZM5 3v4M3 5h4m13 12v4m-2-2h4"/></symbol>
+    <symbol id="icon-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.1"/></symbol>
+    <symbol id="icon-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3" fill="currentColor" stroke="none"/><path d="M6 11v1a6 6 0 0 0 12 0v-1m-6 7v3m-4 0h8"/></symbol>
+    <symbol id="icon-copy" viewBox="0 0 24 24"><path d="M8 6V4a1 1 0 0 1 1-1h7l4 4v11a1 1 0 0 1-1 1h-3m0-16v4h4M5 7h7l4 4v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Zm7 0v4h4"/></symbol>
+  </svg>
+  <div class="titlebar" aria-hidden="true"></div>
+  <aside class="sidebar">
+    <div class="wordmark" aria-label="wisprM">
+      <img class="mark" src="assets/AppIcon.png" alt="" width="34" height="34">
+      <span>wispr<strong>M</strong></span>
+    </div>
+    <p class="sidebar-caption">A little space to speak</p>
+    <nav aria-label="Workspace">
+      <button data-page="dictate" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-wave"/></svg>Dictate</button>
+      <button data-page="models"><svg class="icon" aria-hidden="true"><use href="#icon-stack"/></svg>Models</button>
+      <button data-page="history"><svg class="icon" aria-hidden="true"><use href="#icon-clock"/></svg>History</button>
+      <button data-page="settings"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg>Settings</button>
+    </nav>
+    <div class="sidebar-end">
+      <div class="shortcut-card">
+        <p>Your shortcut</p>
+        <div class="keys" aria-label="Control Option Space"><kbd>⌃</kbd><kbd>⌥</kbd><kbd>space</kbd></div>
+        <span>Speak from any text field.</span>
+        <span id="shortcut" hidden>Shortcut unavailable. Another app may be using it.</span>
+      </div>
+      <p class="signature"><svg class="icon" aria-hidden="true"><use href="#icon-leaf"/></svg>On your Mac. In your voice.</p>
+      <p id="version" class="version"></p>
+    </div>
+  </aside>
+  <main>
+    <header class="workspace"><span>Your workspace <b>/</b> <span id="breadcrumb">Dictate</span></span><span id="model-indicator">Local model</span></header>
+    <section id="dictate" class="page" aria-labelledby="dictate-heading">
+      <header class="intro">
+        <h1 id="dictate-heading">A thought.<br>Beautifully put.</h1>
+        <p>Speak naturally. Leave the finishing touches to wisprM.</p>
+      </header>
+      <div class="toolbar">
+        <span class="tool-label"><svg class="icon" aria-hidden="true"><use href="#icon-chip"/></svg>Whisper Small</span>
+        <span aria-hidden="true">·</span>
+        <span>Natural</span>
+        <button id="import" class="import">Import audio…</button>
+        <span class="tool-label"><svg class="icon" aria-hidden="true"><use href="#icon-sparkle"/></svg>AI polish off</span>
+      </div>
+      <section class="transcript" aria-label="Transcript">
+        <header class="transcript-heading">
+          <span id="phase">Ready when you are</span>
+          <span id="word-count">0 words</span>
+          <time id="timer" aria-label="Recording duration" hidden>00:00</time>
+        </header>
+        <textarea id="output" aria-label="Dictated text" placeholder="Your next good thought starts here." maxlength="200000" spellcheck="false"></textarea>
+        <footer class="transcript-actions">
+          <button id="record" class="primary"><svg class="icon mic" aria-hidden="true"><use href="#icon-mic"/></svg><span class="stop" aria-hidden="true"></span><span id="record-label">Start dictation</span></button>
+          <button id="original" hidden>Show original</button>
+          <button id="copy" disabled><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg>Copy</button>
+        </footer>
+      </section>
+      <p class="status-line"><svg class="icon" aria-hidden="true"><use href="#icon-info"/></svg><span id="status" role="status" aria-atomic="true">Use the shortcut or import audio to begin.</span></p>
+    </section>
+    <section id="models" class="page secondary" aria-labelledby="models-heading" hidden>
+      <header class="intro"><h1 id="models-heading">A mind of its own.</h1><p>Speech recognition runs on this Mac.</p></header>
+      <p class="section-label">Speech recognition</p>
+      <div class="panel"><h2>Whisper Small</h2><p id="model-detail">OpenAI Whisper Small · FP16 GGML</p><button class="primary" id="check-model">Check model files</button></div>
+      <p class="section-label">Text polishing</p>
+      <div class="panel"><p>AI polishing is unavailable in this build.</p></div>
+    </section>
+    <section id="history" class="page secondary" aria-labelledby="history-heading" hidden>
+      <header class="intro"><h1 id="history-heading">Words worth keeping.</h1><p>Your recent dictations, kept only when you choose.</p></header>
+      <div class="history-empty" id="history-empty">
+        <svg class="icon" aria-hidden="true"><use href="#icon-clock"/></svg>
+        <h2 id="history-title">Your history is private. And optional.</h2>
+        <p id="history-note">Enable session history in Settings to keep your last 30 dictations while the app is open.</p>
+        <button class="primary" id="open-settings">Open Settings</button>
+      </div>
+      <ol id="history-list" class="history-list"></ol>
+    </section>
+    <section id="settings" class="page secondary" aria-labelledby="settings-heading" hidden>
+      <header class="intro"><h1 id="settings-heading">Make it feel like you.</h1><p>Choose your language and history settings.</p></header>
+      <p class="section-label">Writing</p>
+      <div class="panel"><div class="setting-row"><label for="language">Dictation language</label><select id="language"><option value="auto">Auto-detect</option><option value="en">English</option><option value="es">Spanish</option></select></div></div>
+      <p class="section-label">Privacy</p>
+      <div class="panel"><div class="setting-row"><label for="keep-history">Keep history for this session</label><input type="checkbox" id="keep-history"></div><p>Closing the app or turning this setting off clears session history.</p></div>
+    </section>
+  </main>
+</body>
+</html>

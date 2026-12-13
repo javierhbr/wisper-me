@@ -1,16 +1,17 @@
 # wisprM
 
-Native desktop and mobile dictation apps, maintained in one Git repository.
+Desktop and mobile dictation apps, maintained in one Git repository.
 
 ## Repository layout
 
 | Directory | Contents |
 | --- | --- |
 | [desktop/](desktop/README.md) | macOS SwiftUI/AppKit app, Swift package, Python/MLX runtime, resources, scripts and tests |
+| [desktop-electron/](desktop-electron/README.md) | Electron dictation app for Apple Silicon macOS with bundled Whisper Small and the shared audio decoder |
 | [mobile/](mobile/README.md) | iPhone SwiftUI app, keyboard extension, Xcode project, native inference packages, scripts and tests |
 | [docs/](docs/plans/) | Repository-wide design notes |
 
-The desktop Swift package also exports the shared **WisprCore** library used by both apps. Its source remains in [desktop/Sources/WisprCore](desktop/Sources/WisprCore); the mobile packages and Xcode project reference that package directly. There is one shared implementation.
+The desktop Swift package also exports the shared **WisprCore** library used by both native apps. The mobile packages and Xcode project reference [desktop/Sources/WisprCore](desktop/Sources/WisprCore) directly.
 
 ## Quick commands
 

@@ -1,0 +1,18 @@
+{
+  "name": "wisprm-electron",
+  "version": "0.1.0",
+  "private": true,
+  "productName": "wisprM Electron",
+  "description": "Local dictation desktop app for macOS",
+  "main": "src/main.cjs",
+  "scripts": {
+    "setup:whisper": "python3 scripts/prepare-whisper.py",
+    "start": "electron .",
+    "package:mac": "node scripts/package-mac.mjs",
+    "check": "node --check src/main.cjs && node --check src/runtime.cjs && node --check src/preload.cjs && node --check src/renderer.js && node --check src/indicator-preload.cjs && node --check src/indicator.js && node --check scripts/package-mac.mjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.7.0"
+  }
+}

@@ -1,0 +1,1 @@
+desktop-electron/models/ggml-small.bin filter=lfs diff=lfs merge=lfs -text

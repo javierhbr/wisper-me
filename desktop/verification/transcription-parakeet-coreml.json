@@ -1,0 +1,10 @@
+{
+  "engine": "Parakeet",
+  "backend": "coreml",
+  "model": "FluidInference/parakeet-tdt-0.6b-v3-coreml",
+  "expected": "Hello, this is a real local transcription test. Please send the meeting notes tomorrow morning.",
+  "actual": "Hello, this is a real local transcription test. Please send the meeting notes tomorrow morning.",
+  "word_error_rate": 0.0,
+  "elapsed_including_download_seconds": 21.56,
+  "passed": true
+}

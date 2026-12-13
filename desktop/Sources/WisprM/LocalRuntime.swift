@@ -82,6 +82,9 @@ struct RecognizedSpeech { let text: String; let language: String }
     struct Configuration {
         let executable: URL
         let arguments: [String]
+        var nativeExecutable: URL?
+        var nativeArguments: [String] = []
+        var nativeModelsDirectory: URL?
         var installed: Bool = true
         var environment: [String: String]?
         var maximumLineBytes = 1_048_576
@@ -115,6 +118,8 @@ struct RecognizedSpeech { let text: String; let language: String }
     @Published var loadedKey: String?
     @Published var installed: Bool
     private let configuration: Configuration
+    private enum Backend { case mlx, coreML }
+    private var backend = Backend.mlx
     private var worker: Worker?
     private var pending: [String: Pending] = [:]
     private var stopTask: Task<Void, Never>?
@@ -135,8 +140,11 @@ struct RecognizedSpeech { let text: String; let language: String }
             let executable = AppPaths.runtime.appendingPathComponent("bin/python3")
             let installed = FileManager.default.isExecutableFile(atPath: executable.path)
                 && FileManager.default.fileExists(atPath: AppPaths.runtime.appendingPathComponent(".wisprm-ready").path)
-            self.configuration = Configuration(executable: executable,
+            var configuration = Configuration(executable: executable,
                 arguments: ["-B", "-u", AppPaths.resources.appendingPathComponent("worker.py").path], installed: installed)
+            configuration.nativeExecutable = Bundle.main.executableURL?.deletingLastPathComponent()
+                .appendingPathComponent("WisprParakeetWorker")
+            self.configuration = configuration
             self.installed = installed
         }
     }
@@ -177,13 +185,22 @@ struct RecognizedSpeech { let text: String; let language: String }
     func prepare(engine: SpeechEngine, model: String) async throws {
         await awaitPriorStop()
         try Task.checkCancellation()
+        guard !busy else { throw AppFailure("A local-model operation is already running.") }
+        let nextBackend: Backend = Self.usesCoreML(engine: engine, model: model) ? .coreML : .mlx
+        if backend != nextBackend, worker != nil { await shutdown() }
+        backend = nextBackend
         let activity = try beginActivity()
         loadedKey = nil; message = "Downloading or loading \(engine.rawValue)…"
         defer { endActivity(activity) }
-        _ = try await request(["op": "prepare", "engine": engine.rawValue, "model": model], timeout: configuration.prepareTimeout)
+        _ = try await request(["op": "prepare", "engine": engine.rawValue,
+                               "model": model.trimmingCharacters(in: .whitespacesAndNewlines)], timeout: configuration.prepareTimeout)
         try Task.checkCancellation()
         loadedKey = engine.rawValue + "|" + model
         message = "\(engine.rawValue) is ready · on this Mac"
+    }
+
+    static func usesCoreML(engine: SpeechEngine, model: String) -> Bool {
+        engine == .parakeet && model.trimmingCharacters(in: .whitespacesAndNewlines) == SpeechEngine.coreMLParakeetModel
     }
 
     func transcribe(url: URL, language: String) async throws -> RecognizedSpeech {
@@ -220,12 +237,22 @@ struct RecognizedSpeech { let text: String; let language: String }
         }
         guard installed else { throw AppFailure("Install the local runtime in Models first.") }
         let process = Process(), stdin = Pipe(), stdout = Pipe()
-        process.executableURL = configuration.executable
-        process.arguments = configuration.arguments
+        if backend == .coreML {
+            guard let executable = configuration.nativeExecutable else {
+                throw AppFailure("The native Parakeet helper is missing. Rebuild or reinstall wisprM.")
+            }
+            process.executableURL = executable
+            process.arguments = configuration.nativeArguments
+        } else {
+            process.executableURL = configuration.executable
+            process.arguments = configuration.arguments
+        }
         var environment = configuration.environment ?? ProcessInfo.processInfo.environment
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
         environment["HF_HUB_DISABLE_TELEMETRY"] = "1"; environment["DO_NOT_TRACK"] = "1"
         environment["WISPRM_RECORDINGS_DIR"] = configuration.environment?["WISPRM_RECORDINGS_DIR"] ?? AppPaths.recordings.path
+        environment["WISPRM_COREML_MODELS_DIR"] = (configuration.nativeModelsDirectory ?? CoreMLParakeetStorage.directory).path
+        environment["WISPRM_FFMPEG"] = AppPaths.runtime.appendingPathComponent("bin/ffmpeg").path
         environment["PATH"] = configuration.executable.deletingLastPathComponent().path + ":/opt/homebrew/bin:/usr/bin:/bin"
         process.environment = environment
         process.standardInput = stdin; process.standardOutput = stdout; process.standardError = FileHandle.nullDevice

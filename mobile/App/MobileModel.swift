@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import UIKit
 import WisprCore
 import WisprMobileCore
@@ -9,7 +10,9 @@ import WisprMobileInference
     @Published var tab = 0
     @Published var preferences: MobilePreferences { didSet {
         if let data = try? JSONEncoder().encode(preferences) { defaults.set(data, forKey: "mobile.preferences.v1") }
-        if oldValue.historyEnabled && !preferences.historyEnabled { clearHistory() }
+        if oldValue.historyEnabled && !preferences.historyEnabled {
+            removeLocalHistory()
+        }
         if oldValue.polishMode != preferences.polishMode || oldValue.serverEndpoint != preferences.serverEndpoint {
             polishTask?.cancel()
         }
@@ -24,6 +27,11 @@ import WisprMobileInference
     @Published private(set) var textModelID: String?
     @Published private(set) var progress: Double = 0
     @Published private(set) var appleIntelligenceStatus = AppleIntelligencePolisher.availability(language: "auto")
+    @Published private(set) var modelStorage: [String: ModelStorageUsage] = [:]
+    @Published private(set) var totalModelStorage: ModelStorageUsage?
+    @Published private(set) var measuringModelStorage = false
+    @Published private(set) var modelStorageError: String?
+    private var modelStorageRefreshID = UUID()
     @Published var transcript = "" {
         didSet {
             guard oldValue != transcript, !applyingRewrite else { return }
@@ -54,6 +62,8 @@ import WisprMobileInference
     @Published private(set) var receipts: [String: ModelReceipt] = [:]
     let recorder = AudioRecorder()
     private let defaults: UserDefaults
+    let transcriptSync: TranscriptSync
+    private var syncSubscription: AnyCancellable?
     private let speech = SpeechRuntime()
     private let textRuntime = TextRuntime()
     private let server = Polisher()
@@ -90,6 +100,8 @@ import WisprMobileInference
     init() {
         let store = MobilePaths.integration ? UserDefaults(suiteName: (Bundle.main.bundleIdentifier ?? "wisprM") + ".integration")! : .standard
         defaults = store
+        transcriptSync = TranscriptSync(file: MobilePaths.support.appendingPathComponent("transcript-sync.json"),
+            defaults: store, available: MobilePaths.integration ? false : nil)
         preferences = store.data(forKey: "mobile.preferences.v1")
             .flatMap { try? JSONDecoder().decode(MobilePreferences.self, from: $0) } ?? MobilePreferences()
         refreshAppleIntelligenceAvailability()
@@ -105,6 +117,17 @@ import WisprMobileInference
             self.process(url, snapshot: self.recordingPreferences ?? self.preferences)
         }
         recorder.onError = { [weak self] error in self?.phase = .idle; self?.error = error.localizedDescription }
+        syncSubscription = transcriptSync.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        transcriptSync.onHistoryChange = { [weak self] values in
+            guard let self, self.preferences.historyEnabled, self.transcriptSync.enabled else { return }
+            let entries = values.map { Transcript(id: $0.id, text: $0.text, date: $0.date, model: $0.model) }
+            try MobilePaths.archive.save(entries)
+            self.history = entries
+        }
+        if preferences.historyEnabled && transcriptSync.enabled { setTranscriptSyncEnabled(true) }
+        else if !preferences.historyEnabled {
+            removeLocalHistory()
+        }
     }
 
     var cachedSpeechFolder: URL? {
@@ -325,7 +348,7 @@ import WisprMobileInference
                 transcript = text; needsCopy = true
                 if snapshot.historyEnabled && preferences.historyEnabled {
                     history.insert(result, at: 0); history = Array(history.prefix(30))
-                    do { try MobilePaths.archive.save(history) } catch { self.error = error.localizedDescription }
+                    do { try MobilePaths.archive.save(history); syncTranscript(result) } catch { self.error = error.localizedDescription }
                 }
                 do { try MobilePaths.exchange?.publish(result) } catch { self.error = "Text is ready, but keyboard sharing failed. " + error.localizedDescription }
                 message = "Text is ready. Open the wisprM keyboard to insert it, or paste from the clipboard."
@@ -453,14 +476,19 @@ import WisprMobileInference
         if preferences.historyEnabled {
             history.insert(result, at: 0); history = Array(history.prefix(30))
             rewriteHistoryID = result.id
-            do { try MobilePaths.archive.save(history) } catch { self.error = error.localizedDescription }
+            do { try MobilePaths.archive.save(history); syncTranscript(result) } catch { self.error = error.localizedDescription }
         }
         publishRewrite(result)
         rewritePresented = false
     }
 
     func undoRewrite() {
-        guard !busy, let original = rewrite.undo(currentText: transcript) else { return }
+        guard !busy, rewrite.canUndo(currentText: transcript) else { return }
+        if let id = rewriteHistoryID {
+            do { try transcriptSync.remove(id) }
+            catch { self.error = "History deletion could not finish. Your rewrite was kept. " + error.localizedDescription; return }
+        }
+        guard let original = rewrite.undo(currentText: transcript) else { return }
         applyingRewrite = true
         transcript = original
         applyingRewrite = false
@@ -491,6 +519,53 @@ import WisprMobileInference
         guard let path = preferences.localTextFolder else { return nil }
         return ModelReceipt(relativePath: path, bytes: 0).folder
     }
+
+    var textModelStorageKey: String {
+        "text:" + (preferences.localTextFolder ?? preferences.localTextModel.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Storage inspection belongs to the visible Models screen, never cold dictation startup.
+    func refreshModelStorage() async {
+        guard tab == 1, !busy else { return }
+        let token = UUID()
+        modelStorageRefreshID = token
+        measuringModelStorage = true
+        modelStorageError = nil
+        defer { if modelStorageRefreshID == token { measuringModelStorage = false } }
+        let root = MobilePaths.models
+        let choices = SpeechChoice.presets + (preferences.customSpeechChoice.map { [$0] } ?? [])
+        let folders = receipts.compactMapValues(\.folder)
+        let textID = preferences.localTextModel
+        let localText = localTextDirectory(preferences)
+        let textKey = textModelStorageKey
+        let scan = Task.detached(priority: .utility) { () throws -> ([String: ModelStorageUsage], ModelStorageUsage) in
+            var measured: [String: ModelStorageUsage] = [:]
+            for choice in choices {
+                try Task.checkCancellation()
+                if let folder = SpeechRuntime.cachedFolder(choice, directory: root, existing: folders[choice.id]) {
+                    measured[choice.id] = try ModelStorageUsage.measure(folder)
+                }
+            }
+            if let folder = TextRuntime.cachedFolder(id: textID, localDirectory: localText,
+                                                      cacheDirectory: root.appendingPathComponent("Text")) {
+                measured[textKey] = try ModelStorageUsage.measure(folder)
+            }
+            let total = FileManager.default.fileExists(atPath: root.path) ? try ModelStorageUsage.measure(root) : .zero
+            return (measured, total)
+        }
+        do {
+            let (measured, total) = try await withTaskCancellationHandler(operation: { try await scan.value },
+                                                                         onCancel: { scan.cancel() })
+            guard modelStorageRefreshID == token, !Task.isCancelled, tab == 1, !busy else { return }
+            modelStorage = measured
+            totalModelStorage = total
+        } catch {
+            guard modelStorageRefreshID == token, !Task.isCancelled, !(error is CancellationError) else { return }
+            modelStorage = [:]
+            totalModelStorage = nil
+            modelStorageError = "Model storage could not be measured. Tap Refresh to try again."
+        }
+    }
     func copy() {
         guard !transcript.isEmpty else { return }
         TranscriptClipboardPolicy.copy(transcript)
@@ -509,6 +584,7 @@ import WisprMobileInference
     }
     func sceneChanged(_ scene: ScenePhase) {
         if scene == .active {
+            transcriptSync.syncNow()
             idleReleaseTask?.cancel(); idleReleaseTask = nil
             backgroundIdleExpired = false
             copyWhenActive()
@@ -689,7 +765,25 @@ import WisprMobileInference
         }
     }
     func clearHistory() {
-        do { try MobilePaths.archive.clear(); history = [] } catch { self.error = error.localizedDescription }
+        do { try transcriptSync.clear(); try MobilePaths.archive.clear(); history = [] }
+        catch { self.error = "History deletion could not finish. Please retry. " + error.localizedDescription }
+    }
+    private func removeLocalHistory() {
+        do {
+            try transcriptSync.stopSavingHistory { try MobilePaths.archive.clear(); history = [] }
+        } catch { self.error = "Local history could not be completely removed. Sync is off. " + error.localizedDescription }
+    }
+    func setTranscriptSyncEnabled(_ enabled: Bool) {
+        if enabled {
+            guard transcriptSync.available, !MobilePaths.integration else { return }
+            preferences.historyEnabled = true
+        }
+        transcriptSync.setEnabled(enabled, importing: history.map {
+            SyncedTranscript(id: $0.id, date: $0.date, text: $0.text, model: $0.model)
+        })
+    }
+    private func syncTranscript(_ value: Transcript) {
+        transcriptSync.add(SyncedTranscript(id: value.id, date: value.date, text: value.text, model: value.model))
     }
     func clearSharedText() {
         do { try MobilePaths.exchange?.clear(); message = "Shared keyboard transcript cleared." } catch { self.error = error.localizedDescription }

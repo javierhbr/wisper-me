@@ -13,12 +13,14 @@ enum Page: String, CaseIterable { case dictate = "Dictate", models = "Models", h
 
 @MainActor final class AppModel: ObservableObject {
     let settings: SettingsStore
+    let transcriptSync: TranscriptSync
     let runtime: LocalRuntime
     let inserter = TextInserter()
     let audioLevels = AudioLevels()
     private let recorder = AudioCapture()
     private let files: LocalDataStore
     private var polisher: Polisher
+    private let appleIntelligencePolish: (String, String, WritingStyle) async throws -> String
     private let clipboardWriter: (String) -> Bool
     private let credentialProvider: (String) -> String
     @Published var page: Page = .dictate
@@ -34,6 +36,7 @@ enum Page: String, CaseIterable { case dictate = "Dictate", models = "Models", h
     @Published var ollamaModels: [String] = []
     @Published var isDiscovering = false
     @Published var accessibility = AXIsProcessTrusted()
+    @Published private(set) var appleIntelligenceAvailability = AppleIntelligencePolisher.availability(language: "auto")
     @Published private(set) var isShuttingDown = false
     @Published private(set) var isCleaningUp = false
     var showHUD: (() -> Void)?
@@ -70,11 +73,17 @@ enum Page: String, CaseIterable { case dictate = "Dictate", models = "Models", h
 
     init(settings: SettingsStore? = nil, files: LocalDataStore? = nil, runtime: LocalRuntime? = nil,
          polisher: Polisher? = nil, clipboardWriter: ((String) -> Bool)? = nil,
-         credentialProvider: ((String) -> String)? = nil) {
+        credentialProvider: ((String) -> String)? = nil,
+        appleIntelligencePolish: ((String, String, WritingStyle) async throws -> String)? = nil) {
         self.settings = settings ?? SettingsStore()
         self.files = files ?? LocalDataStore()
+        self.transcriptSync = TranscriptSync(file: self.files.root.appendingPathComponent("transcript-sync.json"),
+            defaults: self.settings.defaults)
         self.runtime = runtime ?? LocalRuntime()
         self.polisher = polisher ?? Polisher()
+        self.appleIntelligencePolish = appleIntelligencePolish ?? { text, language, style in
+            try await AppleIntelligencePolisher.polish(text, language: language, style: style)
+        }
         self.credentialProvider = credentialProvider ?? { CredentialStore.read(for: $0) }
         self.clipboardWriter = clipboardWriter ?? {
             NSPasteboard.general.clearContents()
@@ -97,23 +106,52 @@ enum Page: String, CaseIterable { case dictate = "Dictate", models = "Models", h
         self.settings.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &subscriptions)
         self.settings.$values.dropFirst().sink { [weak self] values in self?.preferencesChanged(values) }.store(in: &subscriptions)
         self.runtime.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &subscriptions)
+        transcriptSync.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &subscriptions)
+        transcriptSync.onHistoryChange = { [weak self] values in
+            guard let self, self.settings.values.keepHistory, self.transcriptSync.enabled else { return }
+            let entries = values.map { HistoryEntry(id: $0.id, date: $0.date, text: $0.text, engine: $0.model) }
+            try self.files.saveHistory(entries)
+            self.history = entries
+        }
+        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in
+                self?.refreshAppleIntelligenceAvailability()
+                self?.transcriptSync.syncNow()
+            }.store(in: &subscriptions)
+        refreshAppleIntelligenceAvailability()
+        if dataReady && self.settings.values.keepHistory && transcriptSync.enabled {
+            setTranscriptSyncEnabled(true)
+        } else if !self.settings.values.keepHistory {
+            removeLocalHistory()
+        }
     }
 
     private func preferencesChanged(_ values: Preferences) {
         let old = previousPreferences
         previousPreferences = values
-        if !values.polish || values.endpoint != old.endpoint {
+        if !values.polish || values.polishingProvider != old.polishingProvider || values.endpoint != old.endpoint {
             polishingTask?.cancel()
         }
         if values.endpoint != old.endpoint {
             cancelDiscovery()
             ollamaModels = []
         }
-        if old.keepHistory && !values.keepHistory { clearHistory() }
+        if old.keepHistory && !values.keepHistory {
+            removeLocalHistory()
+        }
+        if values.language != old.language {
+            appleIntelligenceAvailability = AppleIntelligencePolisher.availability(language: values.language)
+        }
+    }
+    func refreshAppleIntelligenceAvailability() {
+        appleIntelligenceAvailability = AppleIntelligencePolisher.availability(language: settings.values.language)
     }
     private func mayPolish(_ captured: Preferences) -> Bool {
-        PolishingConsent.allows(capturedEnabled: captured.polish, liveEnabled: settings.values.polish,
-                               capturedEndpoint: captured.endpoint, liveEndpoint: settings.values.endpoint)
+        guard captured.polish, settings.values.polish,
+              captured.polishingProvider == settings.values.polishingProvider else { return false }
+        return captured.polishingProvider == .appleIntelligence ||
+            PolishingConsent.allows(capturedEnabled: captured.polish, liveEnabled: settings.values.polish,
+                                   capturedEndpoint: captured.endpoint, liveEndpoint: settings.values.endpoint)
     }
 
     func resumeModelIfPreviouslyLoaded() {
@@ -265,11 +303,15 @@ enum Page: String, CaseIterable { case dictate = "Dictate", models = "Models", h
                 transcript = local
                 if mayPolish(preferences) {
                     phase = .polishing
-                    let configuration = PolishConfiguration(endpoint: preferences.endpoint, model: preferences.textModel,
-                                                            apiKey: credentialProvider(preferences.endpoint))
                     let task = Task {
                         try Task.checkCancellation()
                         guard mayPolish(preferences) else { throw CancellationError() }
+                        if preferences.polishingProvider == .appleIntelligence {
+                            let language = preferences.language == "auto" ? recognition.language : preferences.language
+                            return try await appleIntelligencePolish(local, language, preferences.style)
+                        }
+                        let configuration = PolishConfiguration(endpoint: preferences.endpoint, model: preferences.textModel,
+                                                                apiKey: credentialProvider(preferences.endpoint))
                         return try await polisher.polish(raw, style: preferences.style, configuration: configuration)
                     }
                     polishingTask = task
@@ -333,13 +375,31 @@ enum Page: String, CaseIterable { case dictate = "Dictate", models = "Models", h
     }
     func refreshPermissions() { accessibility = inserter.permitted }
     func clearHistory() {
-        do { try files.deleteHistory(); history = [] }
-        catch { self.error = "Saved history could not be deleted. Nothing was reported as deleted. " + error.localizedDescription }
+        do { try transcriptSync.clear(); try files.deleteHistory(); history = [] }
+        catch { self.error = "History deletion could not finish. Please retry. " + error.localizedDescription }
+    }
+    private func removeLocalHistory() {
+        do {
+            try transcriptSync.stopSavingHistory { try files.deleteHistory(); history = [] }
+        } catch { self.error = "Local history could not be completely removed. Sync is off. " + error.localizedDescription }
     }
     private func saveToHistory(_ text: String, engine: String) {
-        let entries = Array(([HistoryEntry(id: UUID(), date: Date(), text: text, engine: engine)] + history).prefix(30))
-        do { try files.saveHistory(entries); history = entries }
+        let entry = HistoryEntry(id: UUID(), date: Date(), text: text, engine: engine)
+        let entries = Array(([entry] + history).prefix(30))
+        do {
+            try files.saveHistory(entries); history = entries
+            transcriptSync.add(SyncedTranscript(id: entry.id, date: entry.date, text: entry.text, model: entry.engine))
+        }
         catch { self.error = "Your transcript is ready, but history could not be saved. " + error.localizedDescription }
+    }
+    func setTranscriptSyncEnabled(_ enabled: Bool) {
+        if enabled {
+            guard transcriptSync.available, dataReady else { return }
+            settings.values.keepHistory = true
+        }
+        transcriptSync.setEnabled(enabled, importing: history.map {
+            SyncedTranscript(id: $0.id, date: $0.date, text: $0.text, model: $0.engine)
+        })
     }
     func cancelDiscovery() {
         discoveryID = UUID()

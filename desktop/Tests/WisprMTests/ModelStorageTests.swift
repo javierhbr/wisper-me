@@ -1,8 +1,28 @@
 import Foundation
 import XCTest
+import WisprCore
 @testable import WisprM
 
 final class ModelStorageTests: XCTestCase {
+    func testCoreMLParakeetHasSeparateStorageAndNativeComponentChecks() throws {
+        let catalog = SpeechModelCatalog()
+        let model = SpeechEngine.coreMLParakeetModel
+        XCTAssertEqual(catalog.location(for: model, environment: [:], home: home)?.path,
+                       "/Users/example/Library/Application Support/wisprM/Models/parakeet-tdt-0.6b-v3")
+        XCTAssertTrue(catalog.downloadSize(model).hasPrefix("≈ "))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for component in CoreMLParakeetStorage.components {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(component), withIntermediateDirectories: true)
+        }
+        XCTAssertFalse(ModelStorageStatus.inspect(location: root, engine: .parakeet, modelID: model).complete)
+        try Data(#"{"0":"word"}"#.utf8).write(to: root.appendingPathComponent(CoreMLParakeetStorage.vocabulary))
+        let status = ModelStorageStatus.inspect(location: root, engine: .parakeet, modelID: model)
+        XCTAssertTrue(status.complete)
+        XCTAssertGreaterThan(try XCTUnwrap(status.bytes), 0)
+        XCTAssertFalse(ModelStorageStatus.inspect(location: root, engine: .parakeet).complete)
+    }
+
     private let home = URL(fileURLWithPath: "/Users/example")
 
     func testHubCacheEnvironmentPrecedence() {

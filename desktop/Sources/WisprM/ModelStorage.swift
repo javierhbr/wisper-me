@@ -1,7 +1,13 @@
 import Foundation
 import WisprCore
 
-/// Metadata belongs to the same pinned revisions used by the Python worker.
+enum CoreMLParakeetStorage {
+    static var directory: URL { AppPaths.support.appendingPathComponent("Models/parakeet-tdt-0.6b-v3", isDirectory: true) }
+    static let components = ["Preprocessor.mlmodelc", "Encoder.mlmodelc", "Decoder.mlmodelc", "JointDecisionv3.mlmodelc"]
+    static let vocabulary = "parakeet_vocab.json"
+}
+
+/// MLX metadata uses pinned Python-worker revisions; Core ML uses the same SDK export as iPhone.
 struct SpeechModelCatalog {
     static let bundled = SpeechModelCatalog()
     struct Entry: Decodable {
@@ -26,6 +32,9 @@ struct SpeechModelCatalog {
     ]
 
     func downloadSize(_ model: String) -> String {
+        if model.trimmingCharacters(in: .whitespacesAndNewlines) == SpeechEngine.coreMLParakeetModel {
+            return "≈ " + Self.size(483_105_645) + " download"
+        }
         guard let bytes = entry(model)?.downloadBytes else { return "Download size unknown" }
         return Self.size(bytes) + " download"
     }
@@ -61,6 +70,9 @@ struct SpeechModelCatalog {
     func location(for model: String, environment: [String: String] = ProcessInfo.processInfo.environment,
                   home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL? {
         let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if model == SpeechEngine.coreMLParakeetModel {
+            return home.appendingPathComponent("Library/Application Support/wisprM/Models/parakeet-tdt-0.6b-v3", isDirectory: true)
+        }
         if model.hasPrefix("/") { return URL(fileURLWithPath: model, isDirectory: true) }
         if model == "~" || model.hasPrefix("~/") {
             return URL(fileURLWithPath: home.path + String(model.dropFirst()), isDirectory: true)
@@ -88,21 +100,31 @@ struct ModelStorageStatus: Sendable {
     let complete: Bool
     let bytes: Int64?
 
-    static func inspect(location: URL?, engine: SpeechEngine) -> Self {
+    static func inspect(location: URL?, engine: SpeechEngine, modelID: String? = nil) -> Self {
         guard let location else { return Self(location: nil, exists: false, complete: false, bytes: nil) }
         let manager = FileManager.default
         var directory: ObjCBool = false
         let exists = manager.fileExists(atPath: location.path, isDirectory: &directory) && directory.boolValue
         let weights = engine == .whisper ? ["weights.npz", "weights.safetensors"] : ["model.safetensors"]
-        let complete = exists && manager.fileExists(atPath: location.appendingPathComponent("config.json").path)
-            && weights.contains { manager.fileExists(atPath: location.appendingPathComponent($0).path) }
+        let native = engine == .parakeet && modelID?.trimmingCharacters(in: .whitespacesAndNewlines) == SpeechEngine.coreMLParakeetModel
+        let complete: Bool
+        if native {
+            complete = exists && CoreMLParakeetStorage.components.allSatisfy {
+                var directory: ObjCBool = false
+                return manager.fileExists(atPath: location.appendingPathComponent($0).path, isDirectory: &directory) && directory.boolValue
+            } && ((try? location.appendingPathComponent(CoreMLParakeetStorage.vocabulary)
+                .resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 0
+        } else {
+            complete = exists && manager.fileExists(atPath: location.appendingPathComponent("config.json").path)
+                && weights.contains { manager.fileExists(atPath: location.appendingPathComponent($0).path) }
+        }
         var total: Int64 = 0
         var measured = exists
         if exists {
-            let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
+            let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey]
             var failed = false
             let enumerator = manager.enumerator(at: location, includingPropertiesForKeys: keys,
-                options: [.skipsHiddenFiles], errorHandler: { _, _ in failed = true; return false })
+                options: native ? [] : [.skipsHiddenFiles], errorHandler: { _, _ in failed = true; return false })
             var count = 0
             if let enumerator {
                 while let file = enumerator.nextObject() as? URL {
@@ -113,7 +135,7 @@ struct ModelStorageStatus: Sendable {
                         measured = false; continue
                     }
                     if values.isRegularFile == true {
-                        if let size = values.fileSize {
+                        if let size = native ? (values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize) : values.fileSize {
                             let sum = total.addingReportingOverflow(Int64(size))
                             if sum.overflow { measured = false; break }
                             total = sum.partialValue

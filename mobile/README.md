@@ -84,6 +84,8 @@ iOS prohibits keyboard extensions from accessing the microphone. This version us
 
 ## Models and storage
 
+The Models screen shows measured on-device space for each downloaded speech model and the selected local text model, plus total space used by wisprM's model files and partial downloads. **Refresh** measures again without loading or downloading a model. Measurements include hidden download metadata and compiled model files; download estimates remain separate for speech models that are not installed. Apple Intelligence and additional caches managed by iOS are outside this total.
+
 Your speech-model selection persists across app restarts. Cold startup on Dictate restores complete cached weights without permitting a model download. Returning to the foreground does not preload an unloaded engine, and History/Settings do not trigger speech preparation. Explicit Start dictation still restores cached speech. Speculative preparation is cancelled when hidden; explicit downloads and recordings continue. Idle speech resources are released after a one-shot 60-second background delay when the app can run, or after memory/serious thermal pressure; cleanup waits for active work to finish. Cached preset files can also be recovered if their installation receipt is missing; incomplete or deleted models still require an explicit download in Models. After polishing or manually unloading models, **Start dictation** reloads the selected cached model automatically.
 
 - **Whisper:** native WhisperKit, pinned SDK 1.1.1, using the explicit `openai_whisper-tiny`, `openai_whisper-base`, and `openai_whisper-small` Core ML variants.
@@ -111,6 +113,14 @@ The app sends only the completed transcript to the on-device system model, with 
 **Model server** uses a compatible HTTPS chat-completions endpoint and an explicit model name. Save an optional API key in Keychain; it is scoped to the endpoint origin. Transcript text is sent to that server only while this mode remains selected. Audio remains on the phone. `localhost` refers to the phone, not a Mac running Ollama. Do not disable TLS to reach a Mac; expose a trusted HTTPS endpoint if you choose this mode.
 
 If polishing is disabled during a pending request, the result is discarded and local cleanup is retained. Failed polishing also preserves the recognized text. Clipboard copies stay on this device and expire ten minutes after copying. History and keyboard-publication storage are excluded from OS backup, including atomic replacements and migration of existing files. This OS policy does not erase older backups or control SDK/system caches. History is off by default; enabling it keeps at most 30 transcripts. Disabling history deletes saved history. Shared keyboard results can be cleared separately.
+
+## Optional transcript sync
+
+Optional transcript sync is configured in **Settings → iCloud transcripts**. It
+shares saved text with the Mac app after both apps opt in; it keeps the latest 30
+across devices. Settings, audio, and models remain local. Real iCloud access needs
+provisioned builds, the same account, and the shared CloudKit container. See
+[transcript sync setup and behavior](../docs/transcript-sync.md).
 
 ## Rewrite an idea on request
 

@@ -11,7 +11,7 @@ import WisprCore
         var childPIDFile: URL { directory.appendingPathComponent("child.pid") }
     }
 
-    private func fixture(mode: String = "normal", maximumLineBytes: Int = 4096) throws -> Fixture {
+    private func fixture(mode: String = "normal", maximumLineBytes: Int = 4096, native: Bool = false) throws -> Fixture {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("wisprm-worker-test-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let script = directory.appendingPathComponent("worker.py")
@@ -50,11 +50,16 @@ import WisprCore
             print(json.dumps({"id":request["id"],"ok":True,"text":"fixture transcript","language":"en"}),flush=True)
         """#
         try source.write(to: script, atomically: true, encoding: .utf8)
-        var configuration = LocalRuntime.Configuration(executable: URL(fileURLWithPath: "/usr/bin/python3"),
+        var configuration = LocalRuntime.Configuration(executable: URL(fileURLWithPath: native ? "/usr/bin/false" : "/usr/bin/python3"),
             arguments: ["-u", script.path, mode, directory.appendingPathComponent("child.pid").path])
         configuration.environment = ["HOME": directory.path, "TMPDIR": directory.path,
                                      "WISPRM_RECORDINGS_DIR": directory.appendingPathComponent("recordings").path]
         configuration.maximumLineBytes = maximumLineBytes
+        if native {
+            configuration.nativeExecutable = URL(fileURLWithPath: "/usr/bin/python3")
+            configuration.nativeArguments = configuration.arguments
+            configuration.nativeModelsDirectory = directory.appendingPathComponent("native-models")
+        }
         configuration.readinessTimeout = 2
         configuration.prepareTimeout = 2
         configuration.transcribeTimeout = 3
@@ -74,6 +79,36 @@ import WisprCore
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         throw NSError(domain: "wisprM.Tests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Fixture child did not start"])
+    }
+
+    func testCoreMLPresetUsesNativeHelperInsteadOfPythonWorker() async throws {
+        let fixture = try fixture(native: true)
+        let model = " " + SpeechEngine.coreMLParakeetModel + "\n"
+        try await fixture.runtime.prepare(engine: .parakeet, model: model)
+        XCTAssertEqual(fixture.runtime.loadedKey, "Parakeet|" + model)
+        let result = try await fixture.runtime.transcribe(url: fixture.directory.appendingPathComponent("unused.wav"), language: "en")
+        XCTAssertEqual(result.text, "fixture transcript")
+        XCTAssertEqual(fixture.runtime.activeWatchdogCount, 0)
+        await fixture.runtime.shutdown()
+        XCTAssertNil(fixture.runtime.workerProcessIdentifier)
+    }
+
+    func testNativeHelperCancellationReapsItsDecoderDescendants() async throws {
+        let fixture = try fixture(mode: "child", native: true)
+        try await fixture.runtime.prepare(engine: .parakeet, model: SpeechEngine.coreMLParakeetModel)
+        let request = Task { try await fixture.runtime.transcribe(url: fixture.directory.appendingPathComponent("unused.wav"), language: "en") }
+        let childPID = try await waitForPID(fixture.childPIDFile)
+        await fixture.runtime.shutdown()
+        XCTAssertEqual(Darwin.kill(childPID, 0), -1)
+        XCTAssertEqual(fixture.runtime.activeWatchdogCount, 0)
+        do { _ = try await request.value; XCTFail("Cancelled native request must fail") } catch {}
+    }
+
+    func testOnlyExactNativeParakeetPresetRoutesToCoreML() {
+        XCTAssertTrue(LocalRuntime.usesCoreML(engine: .parakeet, model: SpeechEngine.coreMLParakeetModel))
+        XCTAssertFalse(LocalRuntime.usesCoreML(engine: .whisper, model: SpeechEngine.coreMLParakeetModel))
+        XCTAssertFalse(LocalRuntime.usesCoreML(engine: .parakeet, model: SpeechEngine.legacyParakeetModel))
+        XCTAssertFalse(LocalRuntime.usesCoreML(engine: .parakeet, model: "/custom/mlx-model"))
     }
 
     func testCompletedRequestsCancelTheirWatchdogs() async throws {

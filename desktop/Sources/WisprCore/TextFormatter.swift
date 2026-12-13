@@ -98,10 +98,12 @@ public enum EndpointPolicy {
 }
 public enum SpeechEngine: String, CaseIterable, Codable, Sendable {
     case whisper = "Whisper", parakeet = "Parakeet"
+    public static let coreMLParakeetModel = "FluidInference/parakeet-tdt-0.6b-v3-coreml"
+    public static let legacyParakeetModel = "mlx-community/parakeet-tdt-0.6b-v3"
     public var defaultModel: String {
-        self == .whisper ? "mlx-community/whisper-tiny" : "mlx-community/parakeet-tdt-0.6b-v3"
+        self == .whisper ? "mlx-community/whisper-tiny" : Self.coreMLParakeetModel
     }
     public var detail: String {
-        self == .whisper ? "Tiny / Base / Small · multilingual" : "TDT 0.6B v3 · multilingual"
+        self == .whisper ? "Tiny / Base / Small · multilingual" : "TDT 0.6B v3 · quantized Core ML"
     }
 }

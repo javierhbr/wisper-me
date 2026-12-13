@@ -25,7 +25,7 @@ struct ModelStorageView: View {
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     HStack {
                         if let bytes = status.bytes {
-                            Text(SpeechModelCatalog.size(bytes) + " local files")
+                            Text(SpeechModelCatalog.size(bytes) + (modelID == SpeechEngine.coreMLParakeetModel ? " on disk" : " local files"))
                         }
                         Spacer()
                         if status.exists {
@@ -47,7 +47,8 @@ struct ModelStorageView: View {
             status = nil
             let location = SpeechModelCatalog.bundled.location(for: modelID)
             let engine = engine
-            let scan = Task.detached(priority: .utility) { ModelStorageStatus.inspect(location: location, engine: engine) }
+            let modelID = modelID
+            let scan = Task.detached(priority: .utility) { ModelStorageStatus.inspect(location: location, engine: engine, modelID: modelID) }
             let result = await withTaskCancellationHandler { await scan.value } onCancel: { scan.cancel() }
             if !Task.isCancelled { status = result }
         }

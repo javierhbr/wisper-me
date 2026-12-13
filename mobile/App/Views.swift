@@ -352,12 +352,38 @@ struct MobileModelsView: View {
     @State private var customRepository = ""
     @State private var customVariant = ""
     private var choices: [SpeechChoice] { SpeechChoice.presets + (model.preferences.customSpeechChoice.map { [$0] } ?? []) }
+    private var storageRefreshKey: String {
+        "\(model.tab)|\(model.busy)|\(model.preferences.modelID)|\(model.textModelStorageKey)"
+    }
+    private func storageSize(_ usage: ModelStorageUsage) -> String {
+        ByteCountFormatter.string(fromByteCount: usage.diskBytes, countStyle: .file)
+    }
     var body: some View {
         List {
             Section {
                 Text("Choose what listens.").font(.system(size: 28, design: .serif))
                 Text("Both speech engines run locally. Download a model once, then transcribe offline.").font(.callout).foregroundStyle(.secondary)
             }.listRowBackground(Color.clear)
+            Section {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Model storage").font(.headline)
+                        Text(model.totalModelStorage.map { storageSize($0) + " on this iPhone" }
+                             ?? (model.modelStorageError == nil ? "Measuring…" : "Size unavailable"))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Refresh") { Task { await model.refreshModelStorage() } }
+                        .disabled(model.busy || model.measuringModelStorage)
+                }
+                if let usage = model.modelStorage[model.textModelStorageKey] {
+                    LabeledContent("Text model", value: storageSize(usage)).font(.callout)
+                    Text(model.preferences.localTextModel).font(.caption).foregroundStyle(.secondary)
+                }
+                if let error = model.modelStorageError { Text(error).font(.caption).foregroundStyle(.secondary) }
+            } footer: {
+                Text("Includes model files and partial downloads saved by wisprM. Apple Intelligence and additional system caches are managed by iOS.")
+            }
             Section("Speech recognition") {
                 ForEach(choices) { choice in
                     let selected = model.preferences.modelID == choice.id
@@ -366,8 +392,8 @@ struct MobileModelsView: View {
                             Image(systemName: choice.engine == .whisper ? "wind" : "bird").font(.title2).frame(width: 28)
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(choice.name).font(.headline)
-                                if let receipt = model.receipts[choice.id] {
-                                    Text(ByteCountFormatter.string(fromByteCount: receipt.bytes, countStyle: .file) + " stored on iPhone").font(.caption)
+                                if let usage = model.modelStorage[choice.id] {
+                                    Text(storageSize(usage) + " on device").font(.caption)
                                 } else if let bytes = choice.estimatedDownloadBytes {
                                     Text("≈ " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) + " download").font(.caption)
                                 }
@@ -414,6 +440,13 @@ struct MobileModelsView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                     Button("Check availability", action: model.refreshAppleIntelligenceAvailability)
                 } else if model.preferences.polishMode == .local {
+                if let usage = model.modelStorage[model.textModelStorageKey] {
+                    LabeledContent("Text model on device", value: storageSize(usage)).font(.callout)
+                } else {
+                    Text(model.modelStorageError != nil ? "Text model size unavailable"
+                         : model.totalModelStorage == nil ? "Measuring text model…" : "Text model not downloaded")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                     #if targetEnvironment(simulator)
                     Text("On-device MLX polishing requires a physical iPhone. Simulator supports speech recognition and deterministic formatting; its Metal heaps are incompatible with MLX.").font(.footnote).foregroundStyle(.orange)
                     #endif
@@ -432,6 +465,12 @@ struct MobileModelsView: View {
                 }
             }
         }.scrollContentBackground(.hidden).background(MobileTheme.paper).navigationTitle("Models")
+        .task(id: storageRefreshKey) {
+            // Model IDs are editable; coalesce typing before walking the cache.
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            await model.refreshModelStorage()
+        }
         .scrollDismissesKeyboard(.interactively)
             .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
@@ -479,8 +518,16 @@ struct MobileHistoryView: View {
                 }.padding(.vertical, 8)
             }
         }.navigationTitle("History").scrollContentBackground(.hidden).background(MobileTheme.paper)
+            .safeAreaInset(edge: .bottom) {
+                if model.transcriptSync.enabled {
+                    Label(model.transcriptSync.status, systemImage: "icloud")
+                        .font(.system(size: 10)).foregroundStyle(.secondary).padding(8)
+                }
+            }
+            .onAppear { model.transcriptSync.syncNow() }
+            .refreshable { model.transcriptSync.syncNow() }
             .toolbar { Button("Clear", role: .destructive) { confirming = true }.disabled(model.history.isEmpty) }
-            .confirmationDialog("Delete saved history?", isPresented: $confirming) { Button("Delete history", role: .destructive, action: model.clearHistory) }
+            .confirmationDialog(model.transcriptSync.enabled ? "Delete history on all synced devices?" : "Delete saved history?", isPresented: $confirming) { Button("Delete history", role: .destructive, action: model.clearHistory) }
     }
 }
 
@@ -507,6 +554,18 @@ struct MobileSettingsView: View {
                 Text("Clipboard copies do not use Universal Clipboard and expire after 10 minutes. Paste them into another app on this iPhone before they expire.").font(.footnote).foregroundStyle(.secondary)
                 Text("Temporary audio is removed after processing or cancellation.").font(.footnote).foregroundStyle(.secondary)
                 Button("Clear shared keyboard transcript", action: model.clearSharedText)
+            }
+            Section("iCloud transcripts") {
+                Toggle("Sync transcripts with iCloud", isOn: Binding(get: { model.transcriptSync.enabled }, set: model.setTranscriptSyncEnabled))
+                    .disabled(!model.transcriptSync.available && !model.transcriptSync.enabled)
+                Text("Optional. Uploads saved transcript text to your private iCloud account and keeps the latest 30 across iPhone and Mac. Clear history deletes it on synced devices. Turning local history off stops sync and removes only this iPhone’s copies. Audio stays on this device.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                HStack {
+                    Label(model.transcriptSync.status, systemImage: "icloud").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    if model.transcriptSync.enabled { Button("Sync now", action: model.transcriptSync.syncNow).disabled(model.transcriptSync.isSyncing) }
+                }
+                if !model.transcriptSync.detail.isEmpty { Text(model.transcriptSync.detail).font(.footnote).foregroundStyle(.secondary) }
             }
             Section("wisprM keyboard") {
                 Text("Add wisprM in Settings → General → Keyboard → Keyboards → Add New Keyboard. Record in the main app, return to another app, select wisprM with the globe key, then tap Insert latest transcript.")

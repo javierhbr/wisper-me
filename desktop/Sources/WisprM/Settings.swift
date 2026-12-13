@@ -13,6 +13,11 @@ enum AppPaths {
     }
 }
 
+enum PolishingProvider: String, Codable, CaseIterable {
+    case appleIntelligence = "Apple Intelligence"
+    case modelServer = "Model server"
+}
+
 struct Preferences: Codable {
     var engine: SpeechEngine = .whisper
     var whisperModel = SpeechEngine.whisper.defaultModel
@@ -23,6 +28,7 @@ struct Preferences: Codable {
     var autoInsert = true
     var keepHistory = false
     var polish = false
+    var polishingProvider: PolishingProvider = .appleIntelligence
     var endpoint = "http://localhost:11434/v1/chat/completions"
     var textModel = ""
     var modelID: String {
@@ -32,7 +38,7 @@ struct Preferences: Codable {
     init() {}
     enum CodingKeys: String, CodingKey {
         case engine, whisperModel, parakeetModel, language, style, spokenCommands
-        case autoInsert, keepHistory, polish, endpoint, textModel
+        case autoInsert, keepHistory, polish, polishingProvider, endpoint, textModel
     }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -41,19 +47,22 @@ struct Preferences: Codable {
         if whisperModel == "mlx-community/whisper-base" { whisperModel = "mlx-community/whisper-base-mlx" }
         if whisperModel == "mlx-community/whisper-small" { whisperModel = "mlx-community/whisper-small-mlx" }
         parakeetModel = try values.decodeIfPresent(String.self, forKey: .parakeetModel) ?? SpeechEngine.parakeet.defaultModel
+        if parakeetModel == SpeechEngine.legacyParakeetModel { parakeetModel = SpeechEngine.parakeet.defaultModel }
         language = try values.decodeIfPresent(String.self, forKey: .language) ?? "auto"
         style = try values.decodeIfPresent(WritingStyle.self, forKey: .style) ?? .natural
         spokenCommands = try values.decodeIfPresent(Bool.self, forKey: .spokenCommands) ?? false
         autoInsert = try values.decodeIfPresent(Bool.self, forKey: .autoInsert) ?? true
         keepHistory = try values.decodeIfPresent(Bool.self, forKey: .keepHistory) ?? false
         polish = try values.decodeIfPresent(Bool.self, forKey: .polish) ?? false
+        // Existing installations keep their configured server and consent choices.
+        polishingProvider = try values.decodeIfPresent(PolishingProvider.self, forKey: .polishingProvider) ?? .modelServer
         endpoint = try values.decodeIfPresent(String.self, forKey: .endpoint) ?? "http://localhost:11434/v1/chat/completions"
         textModel = try values.decodeIfPresent(String.self, forKey: .textModel) ?? ""
     }
 }
 
 @MainActor final class SettingsStore: ObservableObject {
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     @Published var values: Preferences { didSet { save() } }
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults

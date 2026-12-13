@@ -105,6 +105,12 @@ struct RootView: View {
                 Image(systemName: "leaf").font(.system(size: 11))
                 Text("ON YOUR MAC. IN YOUR VOICE.").font(.system(size: 7, weight: .semibold, design: .monospaced)).tracking(0.5)
             }.foregroundStyle(Palette.green).padding(.top, 25).padding(.bottom, 5)
+            if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                Text("Version \(version)")
+                    .font(.system(size: 9))
+                    .foregroundStyle(Palette.muted.opacity(0.8))
+                    .padding(.top, 3)
+            }
         }.padding(20).frame(width: 205).frame(maxHeight: .infinity).background(Palette.sidebar)
     }
     private func key(_ value: String) -> some View {
@@ -278,9 +284,17 @@ struct ModelsView: View {
                     TextField("Hugging Face model ID or absolute folder", text: Binding(
                         get: { model.settings.values.modelID }, set: { model.settings.values.modelID = $0 }))
                         .textFieldStyle(.roundedBorder).disabled(model.active || model.runtime.busy)
+                    if model.settings.values.engine == .parakeet,
+                       model.settings.values.modelID != SpeechEngine.coreMLParakeetModel {
+                        Button("Use quantized Parakeet preset") {
+                            model.settings.values.parakeetModel = SpeechEngine.coreMLParakeetModel
+                        }.font(.system(size: 11)).disabled(model.active || model.runtime.busy)
+                    }
                     ModelStorageView(modelID: model.settings.values.modelID, engine: model.settings.values.engine,
                                      refresh: model.runtime.busy.description + (model.runtime.loadedKey ?? ""))
-                    Text("Download sizes are for the pinned model files, not memory use. Custom folders must contain weights compatible with the selected engine.")
+                Text(model.settings.values.engine == .parakeet
+                     ? "The Parakeet preset uses the same quantized Core ML export as iPhone. Custom Parakeet IDs and folders use MLX weights. Download size is not memory use."
+                     : "Download sizes are for the pinned model files, not memory use. Custom folders must contain weights compatible with the selected engine.")
                         .font(.system(size: 11)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 10) {
                         if !model.runtime.installed {
@@ -300,34 +314,48 @@ struct ModelsView: View {
                 }
                 Divider().padding(.vertical, 5)
                 sectionLabel("02  /  TEXT POLISHING")
-                Toggle("Polish with a language model", isOn: preferences.polish).toggleStyle(.switch).font(.system(size: 13, weight: .medium))
+                Toggle("Correct grammar after transcription", isOn: preferences.polish).toggleStyle(.switch).font(.system(size: 13, weight: .medium))
                     .disabled(!PolishingConsent.canChangeToggle(currentEnabled: model.settings.values.polish,
                                                                sessionActive: model.active, runtimeBusy: model.runtime.busy))
                 if model.active && model.settings.values.polish {
-                    Text("Turning polishing off cancels pending polishing and keeps local cleanup. Text already sent cannot be recalled.")
+                    Text("Turning correction off cancels pending correction and keeps local cleanup.")
                         .font(.system(size: 11)).foregroundStyle(Palette.muted)
                 }
-                Text("Optional. Use any text model served through a compatible chat-completions API. Ollama and LM Studio can run entirely on this Mac.")
+                Text("Optional. Correct grammar, spelling, punctuation and capitalization while preserving your meaning and language.")
                     .font(.system(size: 12)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
                 if model.settings.values.polish {
-                    VStack(alignment: .leading, spacing: 10) {
-                        labeledField("Endpoint", text: preferences.endpoint)
-                        HStack(alignment: .bottom, spacing: 10) {
-                            labeledField("Model name", text: preferences.textModel)
-                            Button(model.isDiscovering ? "Finding…" : "Find models", action: model.discoverTextModels)
-                                .padding(.bottom, 2).disabled(model.active || model.runtime.busy || model.isDiscovering)
-                            if model.isDiscovering { Button("Cancel", action: model.cancelDiscovery).font(.caption) }
-                        }
-                        if !model.ollamaModels.isEmpty {
-                            Picker("Installed models", selection: preferences.textModel) {
-                                ForEach(model.ollamaModels, id: \.self) { Text($0).tag($0) }
-                            }.font(.caption)
-                        }
-                        Text(model.settings.values.endpoint.hasPrefix("http://localhost") || model.settings.values.endpoint.hasPrefix("http://127.0.0.1")
-                             ? "Only transcript text is sent to your local server."
-                             : "Transcript text will be sent to the endpoint you configure. Audio stays on this Mac.")
-                            .font(.system(size: 11)).foregroundStyle(Palette.green)
+                    Picker("Correct using", selection: preferences.polishingProvider) {
+                        ForEach(PolishingProvider.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }.disabled(model.active || model.runtime.busy)
+                    if model.settings.values.polishingProvider == .appleIntelligence {
+                        Text(model.appleIntelligenceAvailability.message)
+                            .font(.system(size: 12)).foregroundStyle(Palette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Check availability", action: model.refreshAppleIntelligenceAvailability)
+                            .font(.caption).disabled(model.active)
+                        Text("Uses Apple's on-device model on compatible Macs with macOS 26 or later. No server or extra text-model download is needed. Transcripts over 6,000 UTF-8 bytes keep local cleanup.")
+                            .font(.system(size: 11)).foregroundStyle(Palette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        VStack(alignment: .leading, spacing: 10) {
+                            labeledField("Endpoint", text: preferences.endpoint)
+                            HStack(alignment: .bottom, spacing: 10) {
+                                labeledField("Model name", text: preferences.textModel)
+                                Button(model.isDiscovering ? "Finding…" : "Find models", action: model.discoverTextModels)
+                                    .padding(.bottom, 2).disabled(model.active || model.runtime.busy || model.isDiscovering)
+                                if model.isDiscovering { Button("Cancel", action: model.cancelDiscovery).font(.caption) }
+                            }
+                            if !model.ollamaModels.isEmpty {
+                                Picker("Installed models", selection: preferences.textModel) {
+                                    ForEach(model.ollamaModels, id: \.self) { Text($0).tag($0) }
+                                }.font(.caption)
+                            }
+                            Text(model.settings.values.endpoint.hasPrefix("http://localhost") || model.settings.values.endpoint.hasPrefix("http://127.0.0.1")
+                                 ? "Only transcript text is sent to your local server."
+                                 : "Transcript text will be sent to the endpoint you configure. Audio stays on this Mac.")
+                                .font(.system(size: 11)).foregroundStyle(Palette.green)
+                        }.disabled(model.active || model.runtime.busy)
+                    }
                 }
             }.padding(.bottom, 10)
         }
@@ -383,6 +411,18 @@ struct PreferencesView: View {
                 Text("History is off by default. Turning it off deletes saved history. Temporary audio files are deleted after transcription or cancellation, and cleaned up on the next launch after a crash.")
                     .font(.system(size: 11)).foregroundStyle(Palette.muted)
                 HStack { Text("Saved history: \(model.history.count) items").font(.caption); Spacer(); Button("Delete history", action: model.clearHistory).disabled(model.history.isEmpty && !model.hasSavedHistory) }
+                Toggle("Sync transcripts with iCloud", isOn: Binding(get: { model.transcriptSync.enabled }, set: model.setTranscriptSyncEnabled))
+                    .disabled(!model.transcriptSync.available && !model.transcriptSync.enabled)
+                Text("Optional. Uploads saved transcript text to your private iCloud account and keeps the latest 30 across iPhone and Mac. Clear history deletes it on synced devices. Turning local history off stops sync and removes only this Mac’s copies. Audio stays on this device.")
+                    .font(.system(size: 11)).foregroundStyle(Palette.muted)
+                HStack {
+                    Text(model.transcriptSync.status).font(.caption).foregroundStyle(Palette.muted)
+                    Spacer()
+                    if model.transcriptSync.enabled { Button("Sync now", action: model.transcriptSync.syncNow).disabled(model.transcriptSync.isSyncing) }
+                }
+                if !model.transcriptSync.detail.isEmpty {
+                    Text(model.transcriptSync.detail).font(.system(size: 11)).foregroundStyle(Palette.muted)
+                }
                 Divider()
                 sectionLabel("OPTIONAL SERVER CREDENTIAL")
                 Text("Credential for: " + (EndpointOrigin.key(for: model.settings.values.endpoint) ?? "Enter a valid server endpoint first"))
@@ -413,6 +453,13 @@ struct HistoryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             title("Words worth keeping.", subtitle: "Your recent dictations, saved only when you choose.")
+            if model.transcriptSync.enabled {
+                HStack {
+                    Label(model.transcriptSync.status, systemImage: "icloud").font(.system(size: 10)).foregroundStyle(Palette.muted)
+                    Spacer()
+                    Button("Sync now", action: model.transcriptSync.syncNow).disabled(model.transcriptSync.isSyncing)
+                }
+            }
             if model.history.isEmpty {
                 VStack(spacing: 15) {
                     Image(systemName: "text.book.closed").font(.system(size: 30, weight: .light)).foregroundStyle(Palette.green)
@@ -439,7 +486,7 @@ struct HistoryView: View {
                 }
                 HStack { Spacer(); Button("Delete all history", action: model.clearHistory) }
             }
-        }
+        }.onAppear { model.transcriptSync.syncNow() }
     }
 }
 
@@ -459,6 +506,12 @@ struct HUDView: View {
                 if model.recording { LiveAudioMeter(levels: model.audioLevels) }
                 else { ProgressView().controlSize(.mini) }
                 Text("⌃ ⌥ Space to finish").font(.system(size: 9)).foregroundStyle(Palette.muted)
+            }
+            if model.recording {
+                Button(action: model.finish) { Image(systemName: "stop.fill").font(.system(size: 12)) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Stop recording and transcribe")
+                    .help("Stop recording and transcribe")
             }
             Button(action: model.cancel) { Image(systemName: "xmark").font(.system(size: 11)) }
                 .buttonStyle(.plain).accessibilityLabel("Cancel dictation")

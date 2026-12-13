@@ -43,16 +43,7 @@ struct ModelReceipt: Codable {
         return value.path.hasPrefix(MobilePaths.models.standardizedFileURL.path + "/") ? value : nil
     }
     static func measure(_ directory: URL) throws -> Int64 {
-        var total: Int64 = 0
-        guard let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: [.skipsHiddenFiles]) else { return 0 }
-        var count = 0
-        for case let file as URL in files {
-            try Task.checkCancellation(); count += 1
-            guard count <= 25_000 else { throw MobileFailure.message("The model folder contains too many files.") }
-            let values = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-            if values.isRegularFile == true { total += Int64(values.fileSize ?? 0) }
-        }
-        return total
+        try ModelStorageUsage.measure(directory).fileBytes
     }
 }
 

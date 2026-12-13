@@ -1,4 +1,14 @@
-# Verification — review fixes, version 0.1.1
+# Verification — native Parakeet, version 0.1.2
+
+Verified on Apple Silicon macOS 26.6.2 with Swift 6.3.2.
+
+- Latest signed iPhone Release build installed and launched on the connected iPhone 16 Pro before desktop changes.
+- 100 Swift checks completed with zero failures; the opt-in live Apple Intelligence check was skipped in this run. Native worker tests cover owned process groups, decoder descendants, bounded PCM, malformed protocol, cache isolation, offline preparation, and throttled progress, and requests over a persistent open connection.
+- 25 Python checks passed.
+- The packaged native Parakeet helper transcribed generated speech with word error rate 0.0, downloads explicitly disabled, and the development resource-bundle fallback temporarily unavailable. The fallback was restored afterwards. This verifies one functional fixture, not general accuracy or speed.
+- Release build, native/MLX worker smoke checks, and deep code-signature verification passed. SDK resources use the standard macOS sealed resource directory.
+
+## Earlier verification — version 0.1.1
 
 Verified on Apple Silicon with macOS26.6.2 and Swift6.3.2.
 

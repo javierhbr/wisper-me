@@ -149,6 +149,18 @@ public actor TextRuntime {
     public init() {}
     private var container: ModelContainer?
     private var loadedID: String?
+
+    /// Resolves the SDK's local repository path without downloading or loading weights.
+    public static func cachedFolder(id: String, localDirectory: URL?, cacheDirectory: URL) -> URL? {
+        let id = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard localDirectory != nil || id.range(of: #"^[\w.-]+/[\w.-]+$"#, options: .regularExpression) != nil else { return nil }
+        let folder = localDirectory ?? HubApi(downloadBase: cacheDirectory).localRepoLocation(.init(id: id))
+        guard localDirectory != nil || folder.resolvingSymlinksInPath().standardizedFileURL.path
+            .hasPrefix(cacheDirectory.resolvingSymlinksInPath().standardizedFileURL.path + "/") else { return nil }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
+        return folder
+    }
     /// Cache artifacts without allocating a model, tokenizer, tensors, or Metal heaps.
     @discardableResult
     public func cacheModel(id: String, localDirectory: URL? = nil, cacheDirectory: URL? = nil,

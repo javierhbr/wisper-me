@@ -153,6 +153,7 @@ app.whenReady().then(async () => {
     workerScript: path.join(resourceDirectory, 'whisper_worker.py'),
     decoderDirectory: app.isPackaged ? process.resourcesPath : path.join(__dirname, '../../desktop/runtime'),
     assetsDirectory: app.isPackaged ? process.resourcesPath : path.join(__dirname, '../.whisper-build/assets'),
+    modelDirectory: app.isPackaged ? process.resourcesPath : path.join(__dirname, '../models'),
   });
   configurePermissions();
   configureIndicator();

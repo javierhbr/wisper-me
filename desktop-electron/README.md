@@ -4,17 +4,19 @@ This app runs on Apple Silicon macOS. It transcribes with a bundled copy of mult
 
 ## Run locally
 
-Use Node.js 22.12 or later, Python 3.12 or 3.13, CMake, and Xcode command-line tools. If you already set up the desktop runtime, skip the first command. From the repository root, run:
+Use Git LFS, Node.js 22.12 or later, Python 3.12 or 3.13, CMake, and Xcode command-line tools. If you already set up the desktop runtime, skip the `make` command. From the repository root, run:
 
 ```sh
 make -C desktop setup-runtime
+git lfs install --local
+git lfs pull
 cd desktop-electron
 npm ci
 npm run setup:whisper
 npm start
 ```
 
-The one-time `setup:whisper` command downloads the pinned checkpoint from OpenAI’s public CDN, verifies its checksum, converts it to GGML, and builds whisper.cpp. Generated assets live in `.whisper-build/assets` and stay out of Git. Transcription runs offline from those assets. Electron never requests model weights from Hugging Face.
+The model lives in [models/ggml-small.bin](models/ggml-small.bin) and is versioned with Git LFS. It was converted from OpenAI’s official multilingual Small checkpoint using whisper.cpp 1.9.6. The `setup:whisper` command verifies the checked-out model and builds the inference executable in `.whisper-build/assets`. Transcription runs offline. Electron never requests model weights from Hugging Face.
 
 ## Build a macOS app
 

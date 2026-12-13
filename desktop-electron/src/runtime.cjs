@@ -1,8 +1,9 @@
 const { spawn } = require('node:child_process');
 const { constants } = require('node:fs');
-const { access, mkdtemp, rm } = require('node:fs/promises');
+const { access, mkdtemp, rm, stat } = require('node:fs/promises');
 const { homedir } = require('node:os');
 const path = require('node:path');
+const model = require('./whisper-model.json');
 
 const runtime = path.join(homedir(), 'Library', 'Application Support', 'wisprM', 'runtime');
 const python = path.join(runtime, 'bin', 'python3');
@@ -12,20 +13,26 @@ class WhisperRuntime {
   child = null;
   busy = false;
 
-  constructor({ recordingsDirectory, assetsDirectory, decoderDirectory, workerScript }) {
+  constructor({ recordingsDirectory, assetsDirectory, modelDirectory, decoderDirectory, workerScript }) {
     this.recordingsDirectory = recordingsDirectory;
     this.decoderDirectory = decoderDirectory;
     this.workerScript = workerScript;
     this.binary = path.join(assetsDirectory, 'whisper-cli');
-    this.model = path.join(assetsDirectory, 'ggml-small.bin');
+    this.model = path.join(modelDirectory, model.filename);
   }
 
   async checkModel() {
+    const file = await stat(this.model).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (!file?.isFile() || file.size !== model.bytes) {
+      throw new Error('Whisper Small weights are missing or incomplete. Run git lfs pull from the repository.');
+    }
     try {
       await access(this.binary, constants.X_OK);
-      await access(this.model, constants.R_OK);
     } catch {
-      throw new Error('Whisper Small is missing. Run npm run setup:whisper in desktop-electron before starting or packaging.');
+      throw new Error('The Whisper executable is missing. Run npm run setup:whisper in desktop-electron.');
     }
   }
 

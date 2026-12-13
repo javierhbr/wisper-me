@@ -1,5 +1,6 @@
-"""Prepare the pinned, offline Whisper Small assets for Electron."""
+"""Build whisper.cpp for the checked-out, offline Whisper Small model."""
 import hashlib
+import json
 from pathlib import Path
 import platform
 import shutil
@@ -12,9 +13,6 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / ".whisper-build"
 ASSETS = BUILD / "assets"
 CPP_VERSION = "1.9.6"
-OPENAI_VERSION = "20250625"
-CHECKPOINT_SHA = "9ecf779972d90ba49c06d968637d720dd632c55bbf19d441fb42bf17a411e794"
-GGML_SHA = "80345e749f165c908a4790f13191894c57bae4681872495cf0f4c302639c8076"
 
 
 def sha256(path):
@@ -51,33 +49,17 @@ def prepare():
         raise SystemExit("Build the Electron Whisper assets on Apple Silicon macOS.")
     if sys.version_info < (3, 12):
         raise SystemExit("Whisper asset preparation requires Python 3.12 or newer.")
+    manifest = json.loads((ROOT / "src/whisper-model.json").read_text(encoding="utf-8"))
+    model = ROOT / "models" / manifest["filename"]
+    if not model.is_file() or model.stat().st_size != manifest["bytes"]:
+        raise SystemExit("Whisper Small weights are missing. Run git lfs pull from the repository.")
+    if sha256(model) != manifest["sha256"]:
+        raise SystemExit("Whisper Small SHA-256 mismatch. Restore the tracked model with Git LFS.")
     ASSETS.mkdir(parents=True, exist_ok=True)
     cpp = unpack(download(
         "whisper-cpp.tar.gz", f"https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/refs/tags/v{CPP_VERSION}",
         "7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445",
     ), BUILD / f"whisper.cpp-{CPP_VERSION}")
-    openai = unpack(download(
-        "openai-whisper.tar.gz", f"https://codeload.github.com/openai/whisper/tar.gz/refs/tags/v{OPENAI_VERSION}",
-        "812e8a4b54e117c1bda827597f54886084bf062453ede274caf4699153b673f9",
-    ), BUILD / f"whisper-{OPENAI_VERSION}")
-    checkpoint = download(
-        "small.pt", f"https://openaipublic.azureedge.net/main/whisper/models/{CHECKPOINT_SHA}/small.pt", CHECKPOINT_SHA,
-    )
-    model = ASSETS / "ggml-small.bin"
-    if not model.is_file() or sha256(model) != GGML_SHA:
-        converter = BUILD / "converter" / "bin" / "python"
-        if not converter.is_file():
-            subprocess.run([sys.executable, "-m", "venv", str(converter.parents[1])], check=True)
-        subprocess.run([str(converter), "-m", "pip", "install", "torch==2.9.1", "numpy==2.2.6"], check=True)
-        subprocess.run([
-            str(converter), str(cpp / "models/convert-pt-to-ggml.py"),
-            str(checkpoint), str(openai), str(BUILD),
-        ], check=True)
-        converted = BUILD / "ggml-model.bin"
-        if sha256(converted) != GGML_SHA:
-            raise ValueError("The converted Whisper Small FP16 weights did not match the expected SHA-256.")
-        converted.replace(model)
-
     native = BUILD / "native"
     subprocess.run([
         "cmake", "-S", str(cpp), "-B", str(native), "-DCMAKE_BUILD_TYPE=Release",
@@ -91,8 +73,7 @@ def prepare():
     ], check=True)
     shutil.copy2(native / "bin/whisper-cli", ASSETS / "whisper-cli")
     shutil.copyfile(cpp / "LICENSE", ASSETS / "whisper.cpp-LICENSE")
-    shutil.copyfile(openai / "LICENSE", ASSETS / "OpenAI-Whisper-LICENSE")
-    print(f"Offline Whisper Small FP16 is ready in {ASSETS}.", flush=True)
+    print(f"Offline Whisper Small FP16 is ready at {model}.", flush=True)
 
 
 if __name__ == "__main__":
